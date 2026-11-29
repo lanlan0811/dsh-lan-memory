@@ -1,22 +1,35 @@
 /**
- * 主面板「记忆」：左侧文件列表（主层 / 分层）+ 右侧 Markdown 预览与编辑。
+ * 主面板「记忆」：三栏工作台（文件索引 / 文档 / 文件信息）。
  *
  * 数据全部来自 Host 路由（`api.js`）；未保存的草稿放在 `store.js` 的模块级镜像里，
  * 切换面板（槽位卸载/重挂）后仍在。组件本身不写 DOM、不轮询，只在挂载、作用域
  * 变化、窗口重新可见、保存/删除后拉取数据。
+ *
+ * 布局对应画布选定稿「记忆 · 工作台」：窄窗口收起右侧信息栏（≤1020px）与文件索引
+ * （≤700px，索引变成可滑出的浮层，由工具栏文件选择器打开）。
  */
 import * as React from 'react'
 import { deleteFile, fetchFile, fetchState, MemoryApiError, saveFile } from './api.js'
 import { Markdown } from './markdown.jsx'
 import { draftKey, draftsRevision, getDraft, setDraft, subscribeDrafts } from './store.js'
-import { DocIcon, MemoryIcon, PlusIcon, RefreshIcon, SearchIcon, Styles, TrashIcon } from './ui.jsx'
+import {
+  ChevronDownIcon,
+  DocIcon,
+  LockIcon,
+  MemoryIcon,
+  PlusIcon,
+  RefreshIcon,
+  SearchIcon,
+  Styles,
+  TrashIcon,
+} from './ui.jsx'
 
 const h = React.createElement
 const MAIN_FILE = 'MEMORY.md'
-const EMPTY_SCOPE = Object.freeze({ sessionId: null, cwd: null })
+const SAVED_NOTICE_MS = 2500
 
 /**
- * 当前主视图会话的工作目录作用域（主面板没有 Session 绑定，取被 mainView 保留的会话）。
+ * 当前主视图会话的目录作用域（主面板没有 Session 绑定，取被 mainView 保留的会话）。
  * @param {((selector: (state: any) => any) => any) | undefined} useSessions 宿主选择器 hook。
  * @returns {{ sessionId: string | null, cwd: string | null }}
  */
@@ -68,6 +81,18 @@ function formatTime(mtimeMs) {
 }
 
 /**
+ * 拼出展示用的绝对路径（沿用目录自身的分隔符）。
+ * @param {string | null | undefined} dir 目录。
+ * @param {string | null} name 文件名。
+ * @returns {string}
+ */
+function joinDisplayPath(dir, name) {
+  if (typeof dir !== 'string' || dir.length === 0) return name ?? ''
+  const separator = dir.includes('\\') ? '\\' : '/'
+  return `${dir.replace(/[\\/]+$/, '')}${separator}${name ?? ''}`
+}
+
+/**
  * 把错误转成一行可读文案。
  * @param {unknown} error 抛出的错误。
  * @param {(key: string) => string} t 翻译。
@@ -98,31 +123,20 @@ function normalizeNewName(raw) {
 }
 
 /**
- * 处理错误：项目无法确定时切到空态，其余写进状态栏。
- * @param {unknown} error 错误。
- * @param {(key: string) => string} t 翻译。
- * @returns {'no-project' | 'error'}
- */
-function phaseOfError(error, t) {
-  if (error instanceof MemoryApiError && error.code === 'INVALID_PROJECT') return 'no-project'
-  return 'error'
-}
-
-/**
- * 一个文件行。
+ * 文件索引里的一行。
  * @param {{ name: string, active: boolean, dirty: boolean, onSelect: () => void, t: (key: string) => string }} props
  */
 function FileRow({ name, active, dirty, onSelect, t }) {
   return h('button', {
     type: 'button',
-    className: 'dshm-file',
+    className: 'dshm-row',
     'aria-current': active ? 'true' : undefined,
     title: dirty ? `${name} · ${t('list.dirtyTitle')}` : name,
     onClick: onSelect,
   },
-  h('span', { className: 'dshm-file__icon' }, h(DocIcon)),
-  h('span', { className: 'dshm-file__name' }, name),
-  dirty ? h('span', { className: 'dshm-file__dirty', 'aria-hidden': true }) : null)
+  h(DocIcon, { size: 13 }),
+  h('span', { className: 'dshm-row__name' }, name),
+  dirty ? h('span', { className: 'dshm-dot', 'aria-hidden': true }) : null)
 }
 
 /**
@@ -146,6 +160,27 @@ export function MemoryPanel({ ctx, t, useSessions }) {
   const [creating, setCreating] = React.useState(false)
   const [newName, setNewName] = React.useState('')
   const [deleteConfirm, setDeleteConfirm] = React.useState(false)
+  const [listOpen, setListOpen] = React.useState(false)
+  const [panelWidth, setPanelWidth] = React.useState(Number.POSITIVE_INFINITY)
+  const panelRef = React.useRef(null)
+
+  // 按面板实际宽度（而不是窗口宽度）决定收起信息栏 / 文件索引。
+  React.useEffect(() => {
+    const element = panelRef.current
+    if (element === null || typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) setPanelWidth(entry.contentRect.width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  const compact = panelWidth <= 1020
+  const narrow = panelWidth <= 700
+
+  React.useEffect(() => {
+    if (!narrow) setListOpen(false)
+  }, [narrow])
 
   const draftRevision = React.useSyncExternalStore(subscribeDrafts, draftsRevision, draftsRevision)
 
@@ -172,6 +207,12 @@ export function MemoryPanel({ ctx, t, useSessions }) {
   const editorValue = draft === undefined ? (file === null ? '' : file.content) : draft.content
   const dirty = draft !== undefined
 
+  React.useEffect(() => {
+    if (notice.length === 0) return undefined
+    const timer = window.setTimeout(() => setNotice(''), SAVED_NOTICE_MS)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
   /**
    * 只刷新文件列表，不动当前选中。
    * @param {{ silent?: boolean }} [options]
@@ -189,7 +230,7 @@ export function MemoryPanel({ ctx, t, useSessions }) {
     } catch (error) {
       if (requestId !== stateRequest.current) return null
       setSnapshot(null)
-      setPhase(phaseOfError(error, tRef.current))
+      setPhase(error instanceof MemoryApiError && error.code === 'INVALID_PROJECT' ? 'no-project' : 'error')
       setErrorText(errorTextOf(error, tRef.current))
       return null
     }
@@ -207,9 +248,9 @@ export function MemoryPanel({ ctx, t, useSessions }) {
     if (options.resetMode !== false) setMode('preview')
     setConflict(null)
     setDeletedFile(false)
+    setDeleteConfirm(false)
     setNotice('')
     setErrorText('')
-    setDeleteConfirm(false)
     fileRef.current = null
     setFile(null)
     try {
@@ -253,7 +294,6 @@ export function MemoryPanel({ ctx, t, useSessions }) {
       setMode('preview')
       return
     }
-    // 手动刷新时连当前文档一起重取，才能看到外部改动；草稿保留，保存时会走版本冲突。
     if (options.refreshDocument === true || next !== current || fileRef.current === null) {
       await openFile(next, { resetMode: next !== current })
     }
@@ -311,7 +351,6 @@ export function MemoryPanel({ ctx, t, useSessions }) {
               : (currentFile === null ? {} : { version: currentFile.version })),
           })
       setDraft(key, null)
-      // 保存期间用户切到了别的文件：只刷新列表，不把旧文件的内容/提示写到新文件上。
       if (selectedRef.current !== name) {
         await refreshState({ silent: true })
         return
@@ -342,9 +381,7 @@ export function MemoryPanel({ ctx, t, useSessions }) {
     }
   }, [refreshState])
 
-  /**
-   * 从磁盘重新载入当前文件（放弃本地草稿）。
-   */
+  /** 从磁盘重新载入当前文件（放弃本地草稿）。 */
   const reloadFromDisk = React.useCallback(async () => {
     const name = selectedRef.current
     if (name === null) return
@@ -352,9 +389,7 @@ export function MemoryPanel({ ctx, t, useSessions }) {
     await openFile(name, { resetMode: false })
   }, [openFile])
 
-  /**
-   * 新建分层记忆：立即以模板落盘，成功后再打开。
-   */
+  /** 新建分层记忆：立即以模板落盘，成功后再打开。 */
   const createLayered = React.useCallback(async () => {
     const info = normalizeNewName(newName)
     if (!info.valid) {
@@ -372,6 +407,7 @@ export function MemoryPanel({ ctx, t, useSessions }) {
       await saveFile(scopeRef.current, { name, content: `# ${name.replace(/\.md$/i, '')}\n\n`, mode: 'create' })
       setCreating(false)
       setNewName('')
+      setListOpen(false)
       await load({ preferName: name, silent: true })
     } catch (error) {
       setErrorText(errorTextOf(error, tRef.current))
@@ -380,9 +416,7 @@ export function MemoryPanel({ ctx, t, useSessions }) {
     }
   }, [load, newName])
 
-  /**
-   * 空态：创建主层 MEMORY.md（模板）。
-   */
+  /** 空态：创建主层 MEMORY.md（模板）。 */
   const createMain = React.useCallback(async () => {
     if (snapshotRef.current?.resolvedFrom === 'default') {
       setErrorText(tRef.current('noProject.defaultHint'))
@@ -401,9 +435,7 @@ export function MemoryPanel({ ctx, t, useSessions }) {
     }
   }, [load])
 
-  /**
-   * 删除当前分层记忆。
-   */
+  /** 删除当前分层记忆。 */
   const removeSelected = React.useCallback(async () => {
     const name = selectedRef.current
     if (name === null) return
@@ -462,118 +494,135 @@ export function MemoryPanel({ ctx, t, useSessions }) {
   const layeredVisible = needle.length === 0 ? layered : layered.filter((entry) => entry.name.toLowerCase().includes(needle))
   const isLoadingDocument = selected !== null && file === null && !deletedFile && errorText.length === 0
   const documentError = selected !== null && file === null && !deletedFile && errorText.length > 0
+  const deleteBlocked = selected === null || selected === MAIN_FILE || busy || dirty
+  const selectedPath = file === null
+    ? joinDisplayPath(snapshot?.memoryDir, selected)
+    : joinDisplayPath(snapshot?.memoryDir, selected)
 
-  const sidebar = h('div', { className: 'dshm-side' },
-    h('div', { className: 'dshm-search' },
-      h('span', { className: 'dshm-search__icon' }, h(SearchIcon)),
-      h('input', {
-        type: 'search',
-        value: filter,
-        placeholder: t('list.filter'),
-        'aria-label': t('list.filter'),
-        onChange: (event) => setFilter(event.target.value),
-      })),
-    h('div', { className: 'dshm-list' },
-      mainVisible
-        ? h(React.Fragment, null,
-            h('div', { className: 'dshm-group' }, t('list.mainGroup')),
-            h(FileRow, {
-              name: mainEntry.name,
-              active: selected === mainEntry.name,
-              dirty: getDraft(draftKey(projectRoot, mainEntry.name)) !== undefined,
-              onSelect: () => { if (selectedRef.current !== mainEntry.name) void openFile(mainEntry.name) },
-              t,
-            }))
-        : (snapshot !== null && snapshot.files.length > 0 && mainEntry === null && needle.length === 0
-            ? h(React.Fragment, null,
-                h('div', { className: 'dshm-group' }, t('list.mainGroup')),
+  const closeList = () => setListOpen(false)
+
+  const openFromList = (name) => {
+    closeList()
+    if (selectedRef.current !== name) void openFile(name)
+  }
+
+  const sidebar = h(React.Fragment, null,
+    listOpen ? h('div', { className: 'dshm-scrim', onClick: closeList, 'aria-hidden': true }) : null,
+    h('aside', { className: `dshm-side${listOpen ? ' dshm-side--open' : ''}`, 'aria-label': t('panel.title') },
+      h('div', { className: 'dshm-search' },
+        h(SearchIcon, { size: 12 }),
+        h('input', {
+          type: 'search',
+          value: filter,
+          placeholder: t('list.filter'),
+          'aria-label': t('list.filter'),
+          onChange: (event) => setFilter(event.target.value),
+        })),
+      h('div', { className: 'dshm-scroll' },
+        mainVisible
+          ? h(React.Fragment, null,
+              h('div', { className: 'dshm-group' }, h('span', null, t('list.mainGroup')), h('span', { className: 'dshm-count' }, String(mainEntry === null ? 0 : 1))),
+              h(FileRow, {
+                name: mainEntry.name,
+                active: selected === mainEntry.name,
+                dirty: getDraft(draftKey(projectRoot, mainEntry.name)) !== undefined,
+                onSelect: () => openFromList(mainEntry.name),
+                t,
+              }))
+          : (snapshot !== null && files.length > 0 && mainEntry === null && needle.length === 0
+              ? h(React.Fragment, null,
+                  h('div', { className: 'dshm-group' }, h('span', null, t('list.mainGroup')), h('span', { className: 'dshm-count' }, '0')),
+                  h('button', {
+                    type: 'button',
+                    className: 'dshm-new',
+                    disabled: busy || defaultProject,
+                    onClick: () => void createMain(),
+                  }, h(PlusIcon, { size: 12 }), t('empty.create')))
+              : null),
+        layeredVisible.length > 0
+          ? h(React.Fragment, null,
+              h('div', { className: 'dshm-group' }, h('span', null, t('list.layeredGroup')), h('span', { className: 'dshm-count' }, String(layered.length))),
+              ...layeredVisible.map((entry) => h(FileRow, {
+                key: entry.name,
+                name: entry.name,
+                active: selected === entry.name,
+                dirty: getDraft(draftKey(projectRoot, entry.name)) !== undefined,
+                onSelect: () => openFromList(entry.name),
+                t,
+              })))
+          : null,
+        snapshot !== null && files.length === 0
+          ? h('div', { className: 'dshm-group' }, t('list.empty'))
+          : null,
+        snapshot !== null && files.length > 0 && !mainVisible && layeredVisible.length === 0
+          ? h('div', { className: 'dshm-group' }, t('list.filterEmpty'))
+          : null),
+      h('div', { className: 'dshm-side-foot' },
+        creating
+          ? h('div', { className: 'dshm-newrow-wrap' },
+              h('div', { className: 'dshm-newrow' },
+                h('input', {
+                  autoFocus: true,
+                  value: newName,
+                  placeholder: t('list.newPlaceholder'),
+                  'aria-label': t('list.newPlaceholder'),
+                  disabled: busy,
+                  title: newNameInfo.empty || newNameInfo.valid ? undefined : t('list.invalidName'),
+                  onChange: (event) => setNewName(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void createLayered()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setCreating(false)
+                      setNewName('')
+                    }
+                  },
+                }),
                 h('button', {
                   type: 'button',
-                  className: 'dshm-btn',
-                  disabled: busy || defaultProject,
-                  onClick: () => void createMain(),
-                }, h(PlusIcon), t('empty.create')))
-            : null),
-      layeredVisible.length > 0
-        ? h(React.Fragment, null,
-            h('div', { className: 'dshm-group' }, t('list.layeredGroup')),
-            ...layeredVisible.map((entry) => h(FileRow, {
-              key: entry.name,
-              name: entry.name,
-              active: selected === entry.name,
-              dirty: getDraft(draftKey(projectRoot, entry.name)) !== undefined,
-              onSelect: () => { if (selectedRef.current !== entry.name) void openFile(entry.name) },
-              t,
-            })))
-        : null,
-      snapshot !== null && snapshot.files.length === 0
-        ? h('div', { className: 'dshm-group' }, t('list.empty'))
-        : null,
-      snapshot !== null && snapshot.files.length > 0 && !mainVisible && layeredVisible.length === 0
-        ? h('div', { className: 'dshm-group' }, t('list.filterEmpty'))
-        : null),
-    h('div', { className: 'dshm-side__foot' },
-      creating
-        ? h('div', { className: 'dshm-newrow-wrap' },
-            h('div', { className: 'dshm-newrow' },
-              h('input', {
-                autoFocus: true,
-                value: newName,
-                placeholder: t('list.newPlaceholder'),
-                'aria-label': t('list.newPlaceholder'),
-                disabled: busy,
-                title: newNameInfo.empty || newNameInfo.valid ? undefined : t('list.invalidName'),
-                onChange: (event) => setNewName(event.target.value),
-                onKeyDown: (event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    void createLayered()
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault()
-                    setCreating(false)
-                    setNewName('')
-                  }
-                },
-              }),
-              h('button', {
-                type: 'button',
-                className: 'dshm-btn dshm-btn--accent',
-                disabled: busy || !newNameInfo.valid,
-                onClick: () => void createLayered(),
-              }, t('list.newConfirm')),
-              h('button', {
-                type: 'button',
-                className: 'dshm-btn',
-                disabled: busy,
-                'aria-label': t('list.newCancel'),
-                onClick: () => { setCreating(false); setNewName('') },
-              }, '×')),
-            newNameInfo.empty || newNameInfo.valid
-              ? null
-              : h('div', { className: 'dshm-newrow__hint' }, t('list.invalidName')))
-        : h('button', {
-            type: 'button',
-            className: 'dshm-btn',
-            disabled: snapshot === null || defaultProject,
-            title: defaultProject ? t('noProject.defaultHint') : undefined,
-            onClick: () => setCreating(true),
-          }, h(PlusIcon), t('list.new'))))
+                  className: 'dshm-btn dshm-btn--accent',
+                  disabled: busy || !newNameInfo.valid,
+                  onClick: () => void createLayered(),
+                }, t('list.newConfirm')),
+                h('button', {
+                  type: 'button',
+                  className: 'dshm-btn dshm-btn--ghost',
+                  disabled: busy,
+                  'aria-label': t('list.newCancel'),
+                  onClick: () => { setCreating(false); setNewName('') },
+                }, '×')),
+              newNameInfo.empty || newNameInfo.valid
+                ? null
+                : h('div', { className: 'dshm-newrow__hint' }, t('list.invalidName')))
+          : h('button', {
+              type: 'button',
+              className: 'dshm-new',
+              disabled: snapshot === null || defaultProject,
+              title: defaultProject ? t('noProject.defaultHint') : undefined,
+              onClick: () => setCreating(true),
+            }, h(PlusIcon, { size: 12 }), t('list.new')))))
 
-  let contentBody
+  let documentBody
   if (phase === 'loading' && snapshot === null) {
-    contentBody = h('div', { className: 'dshm-empty' }, t('loading'))
+    documentBody = h('div', { className: 'dshm-empty' }, t('loading'))
   } else if (phase === 'no-project') {
-    contentBody = h('div', { className: 'dshm-empty' },
+    documentBody = h('div', { className: 'dshm-empty' },
       h('div', { className: 'dshm-empty__title' }, t('noProject.title')),
       h('div', { className: 'dshm-empty__hint' }, t('noProject.hint')),
-      h('button', { type: 'button', className: 'dshm-btn dshm-btn--accent', onClick: () => void load({ silent: true }) }, t('error.retry')))
+      h('button', {
+        type: 'button',
+        className: 'dshm-btn dshm-btn--accent',
+        onClick: () => void load({ silent: true }),
+      }, t('error.retry')))
   } else if (phase === 'error' && snapshot === null) {
-    contentBody = h('div', { className: 'dshm-empty' },
+    documentBody = h('div', { className: 'dshm-empty' },
       h('div', { className: 'dshm-empty__title' }, t('error.title')),
       h('div', { className: 'dshm-empty__hint' }, errorText),
       h('button', { type: 'button', className: 'dshm-btn dshm-btn--accent', onClick: () => void load() }, t('error.retry')))
   } else if (snapshot !== null && snapshot.files.length === 0) {
-    contentBody = defaultProject
+    documentBody = defaultProject
       ? h('div', { className: 'dshm-empty' },
           h('div', { className: 'dshm-empty__title' }, t('noProject.defaultTitle')),
           h('div', { className: 'dshm-empty__hint' }, t('noProject.defaultHint')),
@@ -592,30 +641,94 @@ export function MemoryPanel({ ctx, t, useSessions }) {
             onClick: () => void createMain(),
           }, t('empty.create')))
   } else if (selected === null) {
-    contentBody = h('div', { className: 'dshm-empty' }, t('list.empty'))
+    documentBody = h('div', { className: 'dshm-empty' }, t('list.empty'))
   } else {
-    const docHeader = h('div', { className: 'dshm-doc-head' },
-      h('span', { className: 'dshm-doc-title' }, selected),
-      file !== null ? h('span', { className: 'dshm-doc-meta' }, `${formatBytes(file.bytes)} · ${formatTime(file.mtimeMs)}`) : null,
-      dirty ? h('span', { className: 'dshm-doc-meta' }, t('doc.dirty')) : null,
-      h('div', { className: 'dshm-doc-actions' },
-        h('div', { className: 'dshm-tabs' },
+    const alerts = []
+    if (deleteConfirm) {
+      alerts.push(h('div', { className: 'dshm-alert dshm-alert--warn', key: 'delete' },
+        h('span', { className: 'dshm-alert__title' }, t('doc.deleteConfirm')),
+        h('button', {
+          type: 'button',
+          className: 'dshm-btn dshm-btn--danger',
+          disabled: busy,
+          onClick: () => void removeSelected(),
+        }, t('doc.delete')),
+        h('button', {
+          type: 'button',
+          className: 'dshm-btn dshm-btn--ghost',
+          onClick: () => setDeleteConfirm(false),
+        }, t('doc.deleteCancel'))))
+    }
+    if (conflict !== null) {
+      alerts.push(h('div', { className: 'dshm-alert dshm-alert--warn', key: 'conflict' },
+        h('span', { className: 'dshm-alert__title' }, t('conflict.title')),
+        h('button', {
+          type: 'button',
+          className: 'dshm-btn dshm-btn--accent',
+          onClick: () => void reloadFromDisk(),
+        }, t('conflict.reload')),
+        h('button', {
+          type: 'button',
+          className: 'dshm-btn dshm-btn--danger',
+          disabled: saving,
+          onClick: () => void save({ force: true }),
+        }, t('conflict.overwrite'))))
+    }
+    if (deletedFile) {
+      alerts.push(h('div', { className: 'dshm-alert dshm-alert--warn', key: 'deleted' },
+        h('span', { className: 'dshm-alert__title' }, t('notice.notFound')),
+        h('button', {
+          type: 'button',
+          className: 'dshm-btn dshm-btn--accent',
+          disabled: saving,
+          onClick: () => void save({ asNew: true }),
+        }, t('notice.saveAsNew')),
+        h('button', {
+          type: 'button',
+          className: 'dshm-btn dshm-btn--ghost',
+          onClick: () => { setDeletedFile(false); void load({ silent: true }) },
+        }, t('notice.discard'))))
+    }
+    if (errorText.length > 0 && !documentError) {
+      alerts.push(h('div', { className: 'dshm-alert dshm-alert--error', key: 'error' },
+        h('span', { className: 'dshm-alert__title' }, errorText)))
+    }
+
+    const head = h('div', { className: 'dshm-head' },
+      h('span', { className: 'dshm-name', title: selected }, selected),
+      file !== null
+        ? h('span', { className: 'dshm-meta' },
+            formatBytes(file.bytes),
+            h('span', { className: 'dshm-meta__sep', 'aria-hidden': true }),
+            formatTime(file.mtimeMs),
+            dirty
+              ? h(React.Fragment, null,
+                  h('span', { className: 'dshm-meta__sep', 'aria-hidden': true }),
+                  h('span', { className: 'dshm-dot', 'aria-hidden': true }),
+                  t('doc.dirty'))
+              : null,
+            notice.length > 0
+              ? h(React.Fragment, null,
+                  h('span', { className: 'dshm-meta__sep', 'aria-hidden': true }),
+                  h('span', { className: 'dshm-meta__saved' }, notice))
+              : null)
+        : null,
+      h('div', { className: 'dshm-head-actions' },
+        h('div', { className: 'dshm-seg', role: 'group', 'aria-label': t('panel.title') },
           h('button', {
             type: 'button',
-            className: 'dshm-tab',
             'aria-pressed': mode === 'preview' ? 'true' : 'false',
             onClick: () => setMode('preview'),
           }, t('doc.preview')),
           h('button', {
             type: 'button',
-            className: 'dshm-tab',
             'aria-pressed': mode === 'edit' ? 'true' : 'false',
             onClick: () => setMode('edit'),
           }, t('doc.edit'))),
         mode === 'edit' && dirty
           ? h('button', {
               type: 'button',
-              className: 'dshm-btn',
+              className: 'dshm-btn dshm-btn--ghost',
               disabled: saving,
               onClick: () => setDraft(draftKey(projectRoot, selected), null),
             }, t('doc.discard'))
@@ -630,115 +743,126 @@ export function MemoryPanel({ ctx, t, useSessions }) {
           : null,
         selected === MAIN_FILE
           ? null
-          : (deleteConfirm
-              ? h('span', { className: 'dshm-inline-confirm' },
-                  h('span', { className: 'dshm-doc-meta' }, t('doc.deleteConfirm')),
-                  h('button', {
-                    type: 'button',
-                    className: 'dshm-btn dshm-btn--danger',
-                    disabled: busy,
-                    onClick: () => void removeSelected(),
-                  }, t('doc.delete')),
-                  h('button', {
-                    type: 'button',
-                    className: 'dshm-btn',
-                    onClick: () => setDeleteConfirm(false),
-                  }, t('doc.deleteCancel')))
-              : h('button', {
-                  type: 'button',
-                  className: 'dshm-btn',
-                  title: t('doc.delete'),
-                  'aria-label': t('doc.delete'),
-                  disabled: busy || dirty,
-                  onClick: () => setDeleteConfirm(true),
-                }, h(TrashIcon)))))
+          : h(React.Fragment, null,
+              h('button', {
+                type: 'button',
+                className: 'dshm-btn dshm-btn--ghost dshm-head-delete',
+                title: t('doc.delete'),
+                'aria-label': t('doc.delete'),
+                disabled: deleteBlocked,
+                onClick: () => setDeleteConfirm(true),
+              }, h(TrashIcon, { size: 13 }), t('doc.delete')))))
 
-    const bars = []
-    if (conflict !== null) {
-      bars.push(h('div', { className: 'dshm-conflict', key: 'conflict' },
-        h('span', { className: 'dshm-conflict__title' }, t('conflict.title')),
-        h('button', {
-          type: 'button',
-          className: 'dshm-btn dshm-btn--accent',
-          onClick: () => void reloadFromDisk(),
-        }, t('conflict.reload')),
-        h('button', {
-          type: 'button',
-          className: 'dshm-btn dshm-btn--danger',
-          disabled: saving,
-          onClick: () => void save({ force: true }),
-        }, t('conflict.overwrite'))))
-    }
-    if (deletedFile) {
-      bars.push(h('div', { className: 'dshm-conflict', key: 'deleted' },
-        h('span', { className: 'dshm-conflict__title' }, t('notice.notFound')),
-        h('button', {
-          type: 'button',
-          className: 'dshm-btn dshm-btn--accent',
-          disabled: saving,
-          onClick: () => void save({ asNew: true }),
-        }, t('notice.saveAsNew')),
-        h('button', {
-          type: 'button',
-          className: 'dshm-btn',
-          onClick: () => { setDeletedFile(false); void load({ silent: true }) },
-        }, t('notice.discard'))))
+    let body
+    if (documentError) {
+      body = h('div', { className: 'dshm-body' },
+        h('div', { className: 'dshm-empty' },
+          h('div', { className: 'dshm-empty__title' }, t('error.title')),
+          h('div', { className: 'dshm-empty__hint' }, errorText),
+          h('button', {
+            type: 'button',
+            className: 'dshm-btn dshm-btn--accent',
+            onClick: () => void openFile(selected, { resetMode: false }),
+          }, t('error.retry'))))
+    } else if (isLoadingDocument) {
+      body = h('div', { className: 'dshm-body' }, h('div', { className: 'dshm-empty' }, t('loading')))
+    } else if (mode === 'edit') {
+      body = h(React.Fragment, null,
+        h('div', { className: 'dshm-editor' },
+          h('textarea', {
+            value: editorValue,
+            spellCheck: false,
+            'aria-label': selected,
+            placeholder: t('doc.editHint'),
+            onChange: (event) => updateDraft(event.target.value),
+            onKeyDown: onEditorKeyDown,
+          })),
+        h('div', { className: 'dshm-edit-hint' }, t('doc.editHint')))
+    } else {
+      body = h('div', { className: 'dshm-body' }, h(Markdown, { text: editorValue }))
     }
 
-    const body = documentError
-      ? h('div', { className: 'dshm-body' },
-          h('div', { className: 'dshm-empty' },
-            h('div', { className: 'dshm-empty__title' }, t('error.title')),
-            h('div', { className: 'dshm-empty__hint' }, errorText),
-            h('button', {
-              type: 'button',
-              className: 'dshm-btn dshm-btn--accent',
-              onClick: () => void openFile(selected, { resetMode: false }),
-            }, t('error.retry'))))
-      : isLoadingDocument
-        ? h('div', { className: 'dshm-body' }, h('div', { className: 'dshm-empty' }, t('loading')))
-        : (mode === 'edit'
-            ? h(React.Fragment, null,
-                h('div', { className: 'dshm-editor' },
-                  h('textarea', {
-                    value: editorValue,
-                    spellCheck: false,
-                    'aria-label': selected,
-                    placeholder: t('doc.editHint'),
-                    onChange: (event) => updateDraft(event.target.value),
-                    onKeyDown: onEditorKeyDown,
-                  })),
-                h('div', { className: 'dshm-editor__hint' }, t('doc.editHint')))
-            : h('div', { className: 'dshm-body' }, h(Markdown, { text: editorValue })))
-
-    contentBody = h(React.Fragment, null,
-      docHeader,
-      ...bars,
-      body,
-      h('div', { className: 'dshm-status' },
-        errorText.length > 0 ? h('span', { className: 'dshm-status__error', title: errorText }, errorText) : null,
-        notice.length > 0 ? h('span', null, notice) : null,
-        dirty ? h('span', { className: 'dshm-status__dirty' }, t('doc.dirty')) : null,
-        h('span', { style: { marginLeft: 'auto' } }, snapshot === null ? '' : snapshot.memoryDir)))
+    documentBody = h(React.Fragment, null, head, ...alerts, body)
   }
+
+  const rail = h('aside', { className: 'dshm-rail', 'aria-label': t('rail.file') },
+    h('div', { className: 'dshm-rail-block' },
+      h('div', { className: 'dshm-rail-label' }, t('rail.file')),
+      h('dl', { className: 'dshm-facts' },
+        h('div', null, h('dt', null, t('rail.size')), h('dd', null, file === null ? '—' : formatBytes(file.bytes))),
+        h('div', null, h('dt', null, t('rail.modified')), h('dd', null, file === null ? '—' : formatTime(file.mtimeMs))),
+        h('div', { className: 'dshm-fact-path' },
+          h('dt', null, t('rail.path')),
+          h('dd', null, selected === null ? (snapshot?.memoryDir ?? '—') : selectedPath)))),
+    h('div', { className: 'dshm-rail-block' },
+      h('div', { className: 'dshm-rail-label' },
+        h('span', null, t('rail.layers')),
+        h('span', { className: 'dshm-count' }, String(layered.length))),
+      layered.length === 0
+        ? h('div', { className: 'dshm-hint' }, t('rail.noLayers'))
+        : layered.map((entry) => h('button', {
+            key: entry.name,
+            type: 'button',
+            className: 'dshm-mini',
+            'aria-current': selected === entry.name ? 'true' : undefined,
+            onClick: () => openFromList(entry.name),
+          },
+          h(DocIcon, { size: 12 }),
+          entry.name,
+          h('span', { className: 'dshm-mini__size' }, formatBytes(entry.bytes)))),
+      h('button', {
+        type: 'button',
+        className: 'dshm-mini dshm-mini--new',
+        disabled: snapshot === null || defaultProject,
+        onClick: () => { setCreating(true); setListOpen(true) },
+      }, h(PlusIcon, { size: 12 }), t('list.new'))),
+    h('div', { className: 'dshm-rail-block' },
+      h('div', { className: 'dshm-rail-label' }, t('rail.rules')),
+      h('div', { className: 'dshm-hint' }, h(LockIcon, { size: 11 }), h('span', null, t('rail.gitHint')))),
+    h('div', { className: 'dshm-rail-foot' },
+      h('button', {
+        type: 'button',
+        className: 'dshm-danger',
+        disabled: deleteBlocked,
+        onClick: () => setDeleteConfirm(true),
+      }, t('rail.delete')),
+      h('div', { className: 'dshm-foot-note' },
+        selected === MAIN_FILE
+          ? t('rail.mainProtected')
+          : (dirty ? t('rail.deleteHintDirty') : t('rail.deleteHint')))))
 
   return h(React.Fragment, null,
     h(Styles),
-    h('div', { className: 'dshm-panel', onKeyDown: onPanelKeyDown, tabIndex: -1 },
-      h('div', { className: 'dshm-topbar' },
-        h('span', { className: 'dshm-topbar__title' }, h(MemoryIcon, { size: 15 }), t('panel.title')),
-        projectRoot === null ? null : h('span', { className: 'dshm-topbar__path', title: projectRoot }, projectRoot),
-        defaultProject
-          ? h('span', { className: 'dshm-doc-meta', title: t('noProject.defaultHint') }, t('noProject.defaultBadge'))
-          : null,
-        h('div', { className: 'dshm-topbar__actions' },
+    h('div', {
+      className: `dshm-panel${compact ? ' dshm-panel--compact' : ''}${narrow ? ' dshm-panel--narrow' : ''}`,
+      onKeyDown: onPanelKeyDown,
+      tabIndex: -1,
+      ref: panelRef,
+    },
+      h('div', { className: 'dshm-toolbar' },
+        h('span', { className: 'dshm-brand' }, h(MemoryIcon, { size: 15 }), t('panel.title')),
+        projectRoot === null
+          ? null
+          : h('span', { className: 'dshm-crumb' },
+              h('span', { className: 'dshm-crumb__sep', 'aria-hidden': true }),
+              h('span', { className: 'dshm-crumb__path', title: projectRoot }, projectRoot)),
+        h('button', {
+          type: 'button',
+          className: 'dshm-chip',
+          'aria-expanded': listOpen ? 'true' : 'false',
+          onClick: () => setListOpen((value) => !value),
+        }, h(DocIcon, { size: 13 }), h('span', null, selected ?? t('panel.title')), dirty ? h('span', { className: 'dshm-dot', 'aria-hidden': true }) : null, h(ChevronDownIcon, { size: 13 })),
+        h('span', { className: 'dshm-toolbar__actions' },
           h('button', {
             type: 'button',
-            className: 'dshm-btn',
+            className: 'dshm-iconbtn',
             title: t('doc.reload'),
             'aria-label': t('doc.reload'),
             disabled: phase === 'loading',
             onClick: () => void load({ silent: true, refreshDocument: true }),
-          }, h(RefreshIcon)))),
-      h('div', { className: 'dshm-main' }, sidebar, h('div', { className: 'dshm-content' }, contentBody))))
+          }, h(RefreshIcon, { size: 15 })))),
+      h('div', { className: `dshm-main${snapshot === null ? ' dshm-main--bare' : ''}` },
+        snapshot === null ? null : sidebar,
+        h('section', { className: 'dshm-doc' }, documentBody),
+        snapshot === null ? null : rail)))
 }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-lan-memory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "项目级记忆：把主层 MEMORY.md 与分层记忆存放在项目的 .dsh/memory/，提供专属记忆面板（Markdown 预览/编辑）、memory_* 工具，并把主层记忆注入每次请求。",
   "license": "MIT",
   "author": "lanlan0811",
