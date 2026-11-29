@@ -12,7 +12,6 @@
 [![esbuild](https://img.shields.io/badge/esbuild-0.25-FFCF00?logo=esbuild&logoColor=black)](https://esbuild.github.io)
 [![Markdown](https://img.shields.io/badge/Markdown-custom%20renderer-000000?logo=markdown&logoColor=white)](#markdown-渲染)
 [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.2.x-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
-[![runtime deps](https://img.shields.io/badge/runtime%20deps-0-success)](#安全与边界)
 
 项目级记忆的 DSH 插件：把长期规则与主题细节以 Markdown 存在**当前项目**的
 `.dsh/memory/` 里，提供专属「记忆」主面板（Markdown 渲染、预览、编辑），并把主层
