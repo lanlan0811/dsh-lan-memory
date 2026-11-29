@@ -34,7 +34,7 @@ jobs:
       - name: Build client bundle
         run: npm run build
 
-      - name: Unit tests (98)
+      - name: Unit tests
         run: npm test
 
       - name: Client bundle syntax
