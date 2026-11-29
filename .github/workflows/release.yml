@@ -1,0 +1,187 @@
+name: Release
+
+# 发布流程（硬规则）：先让 CI 在该提交上全绿，再走本 workflow 发布 GitHub Release。
+# 触发方式：推送 v* tag（推荐），或 workflow_dispatch 指定已存在的 tag。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（形如 v0.1.0，必须与 package.json version 一致且已推送）'
+        required: true
+        default: 'v0.1.0'
+      publish_npm:
+        description: '发布成功后同时发布 npm 包（需要仓库 secret NPM_TOKEN）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: CI gate
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag and commit
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$DISPATCH_TAG"
+            git fetch --tags --force
+          else
+            TAG="$REF_NAME"
+          fi
+          git rev-parse --verify "$TAG" >/dev/null
+          SHA="$(git rev-parse "$TAG^{commit}")"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "release tag=$TAG commit=$SHA"
+
+      - name: Tag must match version and release notes
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match package.json version v$VERSION"
+            exit 1
+          fi
+          if [ ! -f "release/release-$VERSION.md" ]; then
+            echo "::error::missing release/release-$VERSION.md"
+            exit 1
+          fi
+
+      - name: Require a successful CI run on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          SUCCESS="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"$SHA\" and .conclusion == \"success\")] | length")"
+          echo "successful CI runs on $SHA: $SUCCESS"
+          if [ "$SUCCESS" -lt 1 ]; then
+            echo "::error::CI has not passed on commit $SHA; refusing to publish a release"
+            exit 1
+          fi
+
+  verify:
+    name: Verify release commit
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build client bundle
+        run: npm run build
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Package check (static)
+        run: npm run check:pack
+
+      - name: No source maps in the npm package
+        run: |
+          set -euo pipefail
+          npm pack --dry-run --json > pack.json
+          node --input-type=module -e '
+          import { readFileSync } from "node:fs";
+          const files = JSON.parse(readFileSync("pack.json", "utf8"))[0].files.map((file) => file.path);
+          const maps = files.filter((file) => file.endsWith(".map"));
+          if (maps.length > 0) { console.error("source maps must not be published:", maps); process.exit(1); }
+          const markdown = files.filter((file) => file.endsWith(".md") && file !== "README.md");
+          if (markdown.length > 0) { console.error("unexpected markdown:", markdown); process.exit(1); }
+          console.log(files.length + " packaged files, 0 source maps, 0 extra markdown");
+          '
+
+  release:
+    name: Create GitHub Release
+    needs: [gate, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Create release from release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          gh release create "$TAG" \
+            --title "dsh-lan-memory $VERSION" \
+            --notes-file "release/release-${VERSION}.md" \
+            --verify-tag
+
+  npm:
+    name: Publish to npm
+    needs: [gate, release]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_npm }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.tag }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is not configured; skipping npm publish."
+            exit 0
+          fi
+          npm publish --access public
