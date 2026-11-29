@@ -1,0 +1,6 @@
+# dsh-lan-memory bundle 的 Loader 补丁：插入一行 Host 插件。
+# 不写 config：所有键都有代码内默认值，用户在 profile 的 cordis.patch.yml 里
+# 只需覆盖想改的键（例如 injectMainMemory: false）。
+- insert:
+    - id: dsh-memory
+      name: dsh-lan-memory

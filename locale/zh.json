@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "记忆",
+    "description": "项目级记忆。主层 MEMORY.md 与分层 *.md 保存在当前项目的 .dsh/memory/；左侧栏点「记忆」打开面板，可渲染 Markdown、预览与编辑，并新建/删除分层文件。Agent 侧提供 memory_list、memory_read、memory_write、memory_delete 四个工具，并在每次请求把 MEMORY.md 注入 system prompt（可在插件配置 injectMainMemory 关闭）。只读写当前项目的 .dsh/memory，不碰其它路径；插件会在该目录内维护 .gitignore，记忆文件默认不进入版本库。"
+  }
+}

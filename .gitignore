@@ -1,0 +1,5 @@
+node_modules/
+.dsh-canvas/
+.dsh/memory/
+.tmp/
+*.tgz

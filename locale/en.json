@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Memory",
+    "description": "Project-level memory. A main MEMORY.md plus layered *.md files live in the current project's .dsh/memory/. Open the Memory panel from the left sidebar to render Markdown, preview and edit files, and create or delete layered files. The agent gets memory_list, memory_read, memory_write and memory_delete tools, and MEMORY.md is injected into every request's system prompt (disable with the injectMainMemory config key). Only the current project's .dsh/memory is read or written; the plugin keeps a .gitignore inside it so memory files never enter the repository by default."
+  }
+}
