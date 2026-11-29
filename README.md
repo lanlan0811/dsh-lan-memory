@@ -2,6 +2,17 @@
 
 [![CI](https://github.com/lanlan0811/dsh-lan-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/lanlan0811/dsh-lan-memory/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/dsh-lan-memory.svg)](https://www.npmjs.com/package/dsh-lan-memory)
+[![license](https://img.shields.io/npm/l/dsh-lan-memory.svg)](LICENSE)
+
+**技术栈**
+
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A520-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![JavaScript](https://img.shields.io/badge/JavaScript-ESM-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/docs/Web/JavaScript)
+[![React](https://img.shields.io/badge/React-18%20%28host%29-61DAFB?logo=react&logoColor=black)](https://react.dev)
+[![esbuild](https://img.shields.io/badge/esbuild-0.25-FFCF00?logo=esbuild&logoColor=black)](https://esbuild.github.io)
+[![Markdown](https://img.shields.io/badge/Markdown-custom%20renderer-000000?logo=markdown&logoColor=white)](#markdown-渲染)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.2.x-4D6BFE)](https://github.com/deepseek-ai/deepseek-harness)
+[![runtime deps](https://img.shields.io/badge/runtime%20deps-0-success)](#安全与边界)
 
 项目级记忆的 DSH 插件：把长期规则与主题细节以 Markdown 存在**当前项目**的
 `.dsh/memory/` 里，提供专属「记忆」主面板（Markdown 渲染、预览、编辑），并把主层
@@ -37,6 +48,14 @@ dsh plugin --profile <profile> add <本目录>
 - 未保存草稿在面板内打点标记，切换面板后仍保留；保存冲突（文件被外部改过、被删除）
   会出现冲突条，选择 `重新加载` 或 `覆盖保存`。
 - 打开不可信仓库前先检查 `.dsh/memory/`：这些文件会被当作项目指令注入。
+
+### Markdown 渲染
+
+面板内置自研渲染器（不依赖第三方 Markdown 库，也不使用 `dangerouslySetInnerHTML`）：
+支持标题 1–6、段落与软换行、无序/有序嵌套列表、任务列表、引用、围栏代码块（带语言）、
+管道表格、分隔线，以及行内代码、粗体、斜体、删除线、链接与反斜杠转义。原始 HTML
+按纯文本显示；只有 `http(s)` 链接可点击（`target="_blank" rel="noopener noreferrer"`），
+其它协议只按文本展示，不会进入 `href`。
 
 ## 数据与限制
 
